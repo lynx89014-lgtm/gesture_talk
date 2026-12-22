@@ -1,0 +1,13 @@
+screenshots/
+GestureTalk_Project_Documentation.pdf
+confusion_matrix.png
+overall_metrics.png
+per_class_metrics.png
+collect_sequences.py
+train_lstm_model.py
+check_accuracy.py
+dataset_analysis.py
+fix_dataset_structure.py
+generate_results_figures.py
+README.md
+__pycache__/

@@ -1,0 +1,25 @@
+[project]
+name = "gesturetalk"
+version = "1.0.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "flask==3.0.3",
+  "flask-cors==4.0.1",
+  "opencv-python-headless==4.9.0.80",
+  "numpy==1.26.4",
+  "mediapipe==0.10.15",
+  "gTTS==2.5.1",
+  "deep-translator==1.11.4",
+  "Pillow==10.3.0",
+]
+
+# mediapipe declares jax/jaxlib/opencv-contrib/sounddevice, but the
+# Hands solution used here needs none of them. Neutralising them keeps the
+# function under Vercel's 500 MB bundle limit; opencv-python-headless provides cv2.
+[tool.uv]
+override-dependencies = [
+  "jax; python_version < '3'",
+  "jaxlib; python_version < '3'",
+  "opencv-contrib-python; python_version < '3'",
+  "sounddevice; python_version < '3'",
+]
