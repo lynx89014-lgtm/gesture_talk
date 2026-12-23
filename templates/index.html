@@ -136,6 +136,9 @@
     .btn-danger{background:rgba(180,30,30,.08);color:#b41e1e;border:1px solid rgba(180,30,30,.18);}
     .btn-danger:hover{background:rgba(180,30,30,.14);}
     .btn-sm{padding:8px 14px;font-size:.82rem;}
+    .btn:disabled{opacity:.6;cursor:wait;transform:none;}
+    .speech-status{min-height:1.4em;margin-top:10px;color:var(--muted);font-size:.85rem;}
+    #audio-player{width:100%;margin-top:10px;}
 
     /* TOAST */
     .toast{position:fixed;bottom:32px;left:50%;transform:translateX(-50%) translateY(20px);
@@ -226,13 +229,14 @@
             <button class="btn btn-rust" id="btn-speak">🔊 Speak</button>
             <button class="btn btn-sage btn-sm" id="btn-speak-en">🔊 English</button>
           </div>
+          <div class="speech-status" id="speech-status" role="status" aria-live="polite"></div>
+          <audio id="audio-player" controls hidden preload="none" aria-label="Generated speech audio"></audio>
         </div>
       </div>
     </div>
   </div>
 
   <div class="toast" id="toast"></div>
-  <audio id="audio-player" style="display:none"></audio>
 
   <script>
     const API = '';
@@ -266,6 +270,10 @@
     const customTextInput = document.getElementById('custom-text-input');
     const toast = document.getElementById('toast');
     const audioPlayer = document.getElementById('audio-player');
+    const speechStatus = document.getElementById('speech-status');
+    const speakButtons = [document.getElementById('btn-speak'), document.getElementById('btn-speak-en')];
+    let speechInFlight = false;
+    let currentAudioUrl = null;
 
     function showToast(msg, dur=2200) {
       toast.textContent = msg; toast.classList.add('show');
@@ -431,19 +439,71 @@
       translatedText.className = 'translated-text'; translatedText.textContent = data.translated || '—';
     });
 
-    document.getElementById('btn-speak').addEventListener('click', () => speakSentence(currentSentence, document.getElementById('lang-select').value));
+    document.getElementById('btn-speak').addEventListener('click', () => {
+      const displayedTranslation = translatedText.classList.contains('empty') ? '' : translatedText.textContent.trim();
+      speakSentence(displayedTranslation || currentSentence, document.getElementById('lang-select').value);
+    });
     document.getElementById('btn-speak-en').addEventListener('click', () => speakSentence(currentSentence, 'English'));
 
-    async function speakSentence(sentence, language) {
-      if (!sentence) { showToast('⚠️ Nothing to speak'); return; }
+    async function speakSentence(text, language) {
+      const cleanText = (text || '').trim();
+      if (speechInFlight) return;
+      if (!cleanText) { showToast('Nothing to speak'); return; }
+
+      speechInFlight = true;
+      speakButtons.forEach(button => { button.disabled = true; });
+      speechStatus.textContent = 'Generating speech…';
+      window.speechSynthesis?.cancel();
+      audioPlayer.pause();
+      if (currentAudioUrl) URL.revokeObjectURL(currentAudioUrl);
+      currentAudioUrl = null;
+      audioPlayer.removeAttribute('src');
+      audioPlayer.hidden = true;
+
       try {
-        const res = await fetch(`${API}/api/speak`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sentence, language})});
-        if (!res.ok) { showToast('❌ TTS error'); return; }
-        const blob = await res.blob(); const url = URL.createObjectURL(blob);
-        audioPlayer.src = url; audioPlayer.play();
-        audioPlayer.onended = () => URL.revokeObjectURL(url);
-      } catch(e) { showToast('❌ Network error'); }
+        const res = await fetch(`${API}/api/speak`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({text: cleanText})
+        });
+        if (!res.ok) throw new Error('Speech service unavailable');
+
+        const blob = await res.blob();
+        if (!blob.size) throw new Error('No audio received');
+        currentAudioUrl = URL.createObjectURL(blob);
+        audioPlayer.src = currentAudioUrl;
+        audioPlayer.hidden = false;
+        try {
+          await audioPlayer.play();
+          speechStatus.textContent = 'Chariot speech ready. Use the audio controls to pause or replay.';
+        } catch (playbackError) {
+          speechStatus.textContent = 'Chariot audio is ready. Press play in the audio controls.';
+        }
+      } catch (error) {
+        audioPlayer.pause();
+        audioPlayer.hidden = true;
+        if ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) {
+          const utterance = new SpeechSynthesisUtterance(cleanText);
+          const languageCodes = {English:'en-US', Hindi:'hi-IN', Marathi:'mr-IN', Bengali:'bn-IN', Tamil:'ta-IN', Malayalam:'ml-IN', Gujarati:'gu-IN', Urdu:'ur-PK', Punjabi:'pa-IN', Nepali:'ne-NP', Spanish:'es-ES', French:'fr-FR', German:'de-DE', Arabic:'ar-SA', Chinese:'zh-CN', Japanese:'ja-JP', Korean:'ko-KR', Thai:'th-TH', Russian:'ru-RU', Portuguese:'pt-PT'};
+          utterance.lang = languageCodes[language] || 'en-US';
+          utterance.onend = () => { speechStatus.textContent = 'Using browser speech.'; };
+          utterance.onerror = () => { speechStatus.textContent = 'Speech could not be played.'; };
+          window.speechSynthesis.speak(utterance);
+          speechStatus.textContent = 'Chariot unavailable; using browser speech.';
+        } else {
+          speechStatus.textContent = 'Speech service unavailable, and browser speech is not supported.';
+          showToast('Speech is currently unavailable', 3200);
+        }
+      } finally {
+        speechInFlight = false;
+        speakButtons.forEach(button => { button.disabled = false; });
+      }
     }
+
+    audioPlayer.addEventListener('error', () => {
+      if (audioPlayer.hidden) return;
+      speechStatus.textContent = 'Audio playback failed. Try speaking again.';
+    });
   </script>
 </body>
 </html>

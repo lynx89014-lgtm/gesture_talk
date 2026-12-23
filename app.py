@@ -1,17 +1,17 @@
-import io
 import json
 import math
 import os
 import threading
+import urllib.error
+import urllib.request
 from collections import OrderedDict, deque
 
 import cv2
 import numpy as np
 import mediapipe as mp
 from numpy_lstm import NumpyLSTMModel
-from flask import Flask, render_template, jsonify, request, send_file
+from flask import Flask, render_template, jsonify, request, Response
 from flask_cors import CORS
-from gtts import gTTS
 from deep_translator import GoogleTranslator
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -28,9 +28,7 @@ CORS(app)
 # =========================
 # SUPPORTED LANGUAGES
 # =========================
-# Display name -> language code.
-# These codes work for BOTH Google Translate (text) and gTTS (speech),
-# so every language in the dropdown can be translated AND spoken.
+# Display name -> language code used by Google Translate.
 
 LANG_CODES = {
     "English": "en",
@@ -372,35 +370,61 @@ def translate():
 # SPEAK
 # =========================
 
+CHARIOT_TTS_URL = "https://api.chariot.in/v1/tts"
+CHARIOT_VOICE_ID = os.environ.get(
+    "CHARIOT_VOICE_ID", "75964add-fff7-47a1-a8b9-d54ad49c2de0"
+)
+MAX_SPEECH_TEXT_LENGTH = 4000
+
+
 @app.route("/api/speak", methods=["POST"])
 def speak():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON request is required."}), 400
 
-    sentence = request.json.get("sentence")
-    language = request.json.get("language")
+    text = payload.get("text")
+    if not isinstance(text, str):
+        return jsonify({"error": "Speech text must be a string."}), 400
+    text = text.strip()
+    if not text:
+        return jsonify({"error": "Speech text cannot be empty."}), 400
+    if len(text) > MAX_SPEECH_TEXT_LENGTH:
+        return jsonify({"error": "Speech text is too long."}), 400
 
-    sentence = sentence.replace("_"," ")
+    api_key = os.environ.get("CHARIOT_API_KEY")
+    if not api_key:
+        return jsonify({"error": "Speech service is not configured."}), 503
 
-    # The speech tool (gTTS) needs the short code (e.g. "en"), not "English".
-    lang_code = LANG_CODES.get(language, language)
+    body = json.dumps({
+        "voice_id": CHARIOT_VOICE_ID,
+        "text": text,
+        "model_type": "chariot-multilingual-v1",
+    }).encode("utf-8")
+    upstream_request = urllib.request.Request(
+        CHARIOT_TTS_URL,
+        data=body,
+        headers={
+            "chariotai-api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "audio/wav",
+        },
+        method="POST",
+    )
 
     try:
-        # First translate the sentence into the chosen language, THEN speak that.
-        # (Without this, gTTS would read the English words using the language's
-        #  voice, which sounds like English with an accent instead of real speech.)
-        text_to_speak = GoogleTranslator(source="auto", target=lang_code).translate(sentence)
-
-        tts = gTTS(text=text_to_speak, lang=lang_code)
-
-        # In-memory buffer: serverless /tmp is small and temp files would leak.
-        audio = io.BytesIO()
-        tts.write_to_fp(audio)
-        audio.seek(0)
-
-        return send_file(audio, mimetype="audio/mpeg")
-
-    except Exception:
-        # If speech can't be produced (e.g. no internet), tell the page kindly
-        return jsonify({"error": f"Speech is not available for {language} right now."}), 400
+        with urllib.request.urlopen(upstream_request, timeout=25) as upstream:
+            audio = upstream.read(12_000_000 + 1)
+            if len(audio) > 12_000_000:
+                return jsonify({"error": "Generated audio exceeded the size limit."}), 502
+            if not audio:
+                return jsonify({"error": "Speech service returned empty audio."}), 502
+            return Response(audio, mimetype="audio/wav", headers={"Cache-Control": "no-store"})
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return jsonify({"error": "Speech generation failed."}), 502
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return jsonify({"error": "Speech service is temporarily unavailable."}), 502
 
 # =========================
 
